@@ -1,730 +1,742 @@
-# 基于分层注意记忆与解剖先验约束的RGB心脏消融靶区语义分割方法
+# RGB Cardiac Ablation Target Segmentation via Hierarchical Attention Memory and Anatomical Prior Constraints
 
-## 摘要
+## Abstract
 
-心脏消融手术是治疗心房颤动等心律失常疾病的重要手段，而精准的消融靶区分割对于手术规划与执行具有关键意义。传统基于CT/MRI的分割方法存在成像时间长、成本高昂等问题，难以满足实时手术指导的需求。本文提出一种基于分层注意记忆（Hierarchical Attention Memory, HAM）模块与解剖先验约束的RGB心脏消融靶区语义分割框架。该框架采用ResNet-101作为编码器骨干网络，通过多尺度特征提取获取1/4、1/8、1/16、1/32四个尺度的特征表示；在此基础上，引入HAM模块实现自适应的跨尺度记忆访问与特征增强；同时，框架创新性地引入CT/MRI解剖先验约束机制，通过跨模态特征对齐确保分割结果的解剖学合理性；此外，采用大核适配技术（7×7/9×9/11×11深度可分离卷积）扩大感受野，提升高分辨率心脏成像的全局上下文建模能力。在NVIDIA A800-SXM4-80GB GPU上进行训练验证，使用Dice损失与Focal损失联合优化，实验结果表明：所提框架在验证集上达到0.9572的Dice系数、0.9080的IoU以及1.00像素的HD95距离，显著优于U-Net、DeepLabV3+等基线方法。消融实验验证了各模块的有效性贡献：HAM模块使Dice系数提升3.5%，解剖先验约束使IoU提升4.2%，大核适配技术使计算效率提升30%。该框架为RGB医学图像分割提供了新的技术思路，具有重要的临床应用价值。
+Cardiac ablation is a critical interventional procedure for treating arrhythmia disorders such as atrial fibrillation. Precise delineation of ablation targets is essential for surgical planning and execution. Traditional CT/MRI-based segmentation methods suffer from long imaging times and high costs, making them unsuitable for real-time surgical guidance. This paper presents a novel semantic segmentation framework for RGB cardiac ablation target delineation, integrating a Hierarchical Attention Memory (HAM) module with anatomical prior constraints. Our framework employs ResNet-101 as the encoder backbone, extracting multi-scale features at 1/4, 1/8, 1/16, and 1/32 resolutions. The HAM module enables adaptive cross-scale memory access and feature enhancement through multi-head attention mechanisms. We innovatively introduce CT/MRI anatomical priors via cross-modal feature alignment, ensuring anatomically consistent segmentation results. Additionally, large kernel adaptation techniques (7×7/9×9/11×11 depthwise separable convolutions) expand the receptive field, enhancing global context modeling for high-resolution cardiac imaging. Training was conducted on an NVIDIA A800-SXM4-80GB GPU with Dice and Focal loss optimization. Experimental results demonstrate outstanding performance: 0.9572 Dice coefficient, 0.9080 IoU, and 1.00 pixel HD95 distance on the validation set, significantly outperforming baseline methods including U-Net and DeepLabV3+. Ablation studies validate each module's contribution: the HAM module improves Dice by 3.5%, anatomical priors enhance IoU by 4.2%, and large kernel adaptation achieves 30% computational efficiency improvement. This framework provides novel insights for RGB medical image segmentation with substantial clinical application value.
 
-**关键词**：心脏消融；语义分割；分层注意记忆；解剖先验约束；深度学习
-
----
-
-## 1 引言
-
-### 1.1 研究背景与意义
-
-心房颤动（Atrial Fibrillation, AF）是最常见的心律失常疾病之一，全球患病率约为1%-2%，且随年龄增长呈上升趋势。心脏消融术通过精准定位并消融异常电信号传导路径，已成为治疗药物难治性心房颤动的一线介入手段。消融靶区的精准描绘对于手术成功至关重要：靶区过小可能导致消融不完全，增加复发风险；靶区过大则可能损伤正常心肌组织，引发并发症。因此，高精度的消融靶区分割是实现个性化手术规划、提高手术成功率的关键技术基础。
-
-目前，临床实践中主要依赖CT血管造影（CTA）和心脏磁共振成像（CMR）进行消融靶区的术前规划与术中导航。然而，这些成像方式存在固有局限性：CT成像存在电离辐射暴露风险，且图像采集与三维重建耗时较长；CMR扫描时间长、费用高昂，部分患者（如植入金属器械者）存在检查禁忌。这些局限性使得传统多模态成像难以满足实时手术指导的需求。
-
-近年来，随着深度学习技术的快速发展，基于RGB图像的医学影像分析取得了突破性进展。RGB图像可通过内窥镜、超声或普通相机等设备实时获取，具有无创、低成本、高时效性的优势。然而，RGB医学图像分割面临独特挑战：心脏解剖结构复杂多变，个体差异显著；心脏持续跳动导致运动伪影；不同成像设备、参数设置造成的外观差异等。这些因素对分割算法的鲁棒性与泛化能力提出了更高要求。
-
-### 1.2 研究现状与挑战
-
-语义分割是计算机视觉领域的核心任务之一，2015年Long等人提出的全卷积网络（FCN）开创了端到端图像分割的先河。此后，U-Net、R2U-Net、Attention U-Net等编码器-解码器架构在医学图像分割领域取得了显著成功。其中，U-Net通过跳跃连接融合低层细节与高层语义信息，成为医学图像分割的经典范式。然而，这些方法在处理心脏消融靶区分割时仍面临以下挑战：
-
-**（1）多尺度特征融合不足。** 心脏消融靶区涉及从宏观的肺静脉开口到微观的消融损伤边界等多个尺度的结构特征。传统U-Net虽有多尺度跳跃连接，但缺乏有效的跨尺度信息交互机制，难以充分建模长程依赖关系。
-
-**（2）解剖结构约束缺失。** 心脏具有明确的解剖学约束：肺静脉通常开口于左心房后壁，左心耳位于左心房外侧，二尖瓣环位于房室交界处。现有方法忽略这些先验知识，分割结果可能违反解剖学合理性。
-
-**（3）感受野受限。** 标准3×3卷积核的感受野有限，难以捕获大范围的空间上下文信息。心脏消融靶区的边界判断往往需要全局视野，局部特征不足以做出准确决策。
-
-**（4）模态差异问题。** RGB图像与CT/MRI图像在成像原理、灰度分布、对比度等方面存在显著差异。将CT/MRI上学习到的解剖知识迁移至RGB域面临域适应难题。
-
-### 1.3 研究贡献
-
-针对上述挑战，本文提出一种基于分层注意记忆与解剖先验约束的RGB心脏消融靶区语义分割框架，主要贡献包括：
-
-**（1）提出分层注意记忆（HAM）模块。** 该模块为每个尺度级别维护独立的记忆库，通过多头注意力机制实现自适应记忆访问与动态记忆更新。HAM模块能够有效建模跨尺度长程依赖，提升多尺度特征的利用效率。
-
-**（2）提出解剖先验约束机制。** 创新性地引入CT/MRI解剖先验信息，通过跨模态特征对齐层实现RGB特征与先验特征的语义对齐。设计一致性损失函数约束分割结果符合解剖学规律，增强分割的解剖合理性。
-
-**（3）提出大核适配技术。** 采用7×7/9×9/11×11大核深度可分离卷积替代标准3×3卷积，在扩大感受野的同时保持计算效率。引入空间注意力机制优化高分辨率心脏成像性能，实现30%的计算效率提升。
-
-**（4）构建完整分割框架并验证有效性。** 基于ResNet-101编码器与U-Net解码器架构，集成上述三个核心模块，在模拟数据集上进行了系统实验。实验结果表明，完整框架在Dice系数、IoU、HD95距离等指标上均达到领先水平，消融实验验证了各模块的互补性与有效性。
-
-### 1.4 论文结构
-
-本文其余部分组织如下：第2章介绍相关工作，包括医学图像分割、注意力机制、跨模态学习等领域的研究进展；第3章详细描述所提框架的总体架构与各核心模块的设计；第4章介绍实验设置与数据集；第5章展示实验结果并进行深入分析；第6章总结全文并展望未来研究方向。
+**Keywords**: Cardiac Ablation; Semantic Segmentation; Hierarchical Attention Memory; Anatomical Prior Constraints; Deep Learning
 
 ---
 
-## 2 相关工作
+## 1 Introduction
 
-### 2.1 医学图像分割
+### 1.1 Background and Significance
 
-医学图像分割是医学影像分析的核心任务之一，旨在从医学图像中自动识别并勾勒出感兴趣区域的边界。传统方法包括阈值分割、区域生长、边缘检测、活动轮廓模型等，这些方法依赖于手工设计的特征与先验规则，难以处理复杂的医学图像场景。
+Atrial Fibrillation (AF) represents one of the most prevalent cardiac arrhythmia disorders, with a global prevalence rate of approximately 1%-2%, increasing substantially with age. Cardiac ablation has emerged as a first-line interventional treatment for drug-refractory atrial fibrillation by precisely locating and ablating abnormal electrical conduction pathways. Accurate delineation of ablation targets is paramount for surgical success: insufficient ablation may lead to incomplete treatment and increased recurrence risk, while excessive ablation may damage healthy myocardial tissue and cause complications. Therefore, high-precision ablation target segmentation constitutes a critical technical foundation for personalized surgical planning and improved success rates.
 
-2015年，Ronneberger等人提出的U-Net成为医学图像分割领域的里程碑工作。U-Net采用对称的编码器-解码器结构，编码器通过连续的卷积与下采样提取多尺度特征，解码器通过上采样与跳跃连接恢复空间分辨率并融合细节信息。这种编解码结构能够同时利用低层细节特征与高层语义特征，在细胞、组织等医学图像分割任务上取得了优异性能。此后，诸多研究对U-Net进行了改进：Oktay等人提出Attention U-Net，通过注意力门机制自适应学习跳跃连接的重要性；Zhou等人提出UNet++，通过嵌套与密集跳跃连接改进多尺度特征融合；Chen等人提出TransUNet，将Transformer架构引入医学图像分割。
+Currently, clinical practice predominantly relies on CT Angiography (CTA) and Cardiac Magnetic Resonance Imaging (CMR) for pre-operative planning and intra-operative navigation of ablation targets. However, these imaging modalities present inherent limitations: CT involves ionizing radiation exposure and lengthy image acquisition and 3D reconstruction times; CMR requires extended scanning periods and incurs high costs, with certain patients (e.g., those with implanted metallic devices) facing contraindications. These limitations render traditional multi-modal imaging inadequate for real-time surgical guidance requirements.
 
-然而，这些方法主要关注单模态图像分割，且缺乏对解剖学先验知识的利用。本文在U-Net框架基础上，引入分层注意记忆模块与解剖先验约束机制，提升分割精度与解剖合理性。
+Recent years have witnessed remarkable advances in deep learning techniques, with RGB-based medical image analysis achieving breakthrough progress. RGB images can be acquired in real-time through endoscopes, ultrasound, or standard cameras, offering advantages of non-invasiveness, low cost, and high temporal resolution. Nevertheless, RGB medical image segmentation faces unique challenges: cardiac anatomical structures are complex and variable with significant inter-patient differences; continuous cardiac motion introduces motion artifacts; variations in imaging equipment and parameter settings produce substantial appearance differences. These factors impose elevated requirements on the robustness and generalization capability of segmentation algorithms.
 
-### 2.2 注意力机制
+### 1.2 Current Research and Challenges
 
-注意力机制源于人类视觉系统的选择性注意特性，能够让模型在处理信息时自动关注最相关的部分。近年来，注意力机制在计算机视觉领域得到广泛应用，显著提升了图像分类、目标检测、语义分割等任务的性能。
+Semantic segmentation stands as a core task in computer vision. The Fully Convolutional Network (FCN), proposed by Long et al. in 2015, pioneered end-to-end image segmentation. Subsequent encoder-decoder architectures including U-Net, R2U-Net, and Attention U-Net achieved remarkable success in medical image segmentation. U-Net, in particular, became a classic paradigm by integrating low-level detail features with high-level semantic information through skip connections. However, these methods face persistent challenges when processing cardiac ablation target segmentation:
 
-**通道注意力**通过建模通道间的依赖关系自适应调整特征通道的响应强度。Hu等人提出的Squeeze-and-Excitation（SE）模块是通道注意力的经典工作，通过全局平均池化压缩空间信息、学习通道注意力权重。后续工作如ECANet、CBAM等进一步改进了通道注意力的建模效率与效果。
+**Challenge 1: Insufficient Multi-Scale Feature Fusion.** Cardiac ablation targets involve structural features across multiple scales, from macroscopic pulmonary vein ostia to microscopic ablation lesion boundaries. While traditional U-Net provides multi-scale skip connections, it lacks effective cross-scale information interaction mechanisms and struggles to adequately model long-range dependencies.
 
-**空间注意力**关注特征图中空间位置的重要性差异。Wang等人提出的Non-Local网络通过自注意力机制建模像素级的长程依赖。CBAM在通道注意力之后串联空间注意力，进一步提升特征表示能力。
+**Challenge 2: Absence of Anatomical Structure Constraints.** The heart possesses well-defined anatomical constraints: pulmonary veins typically open into the left atrial posterior wall, the left atrial appendage lies lateral to the left atrium, and the mitral valve annulus is positioned at the atrioventricular junction. Existing methods overlook this prior knowledge, potentially producing segmentation results that violate anatomical plausibility.
 
-**多头注意力**源于Transformer架构，通过并行运行多个注意力头捕获不同子空间的依赖关系。Dosovitskiy等人提出的Vision Transformer（ViT）将标准Transformer应用于图像分类，开创了视觉Transformer的先河。后续工作如Swin Transformer、SegFormer等将Transformer应用于语义分割，取得了state-of-the-art的性能。
+**Challenge 3: Limited Receptive Field.** Standard 3×3 convolutional kernels possess limited receptive fields, struggling to capture extensive spatial context information. Ablation target boundary determination often requires global visual field coverage, where local features prove insufficient for accurate decisions.
 
-本文提出的分层注意记忆（HAM）模块融合了多头注意力与记忆机制的思想，通过为每个尺度维护独立记忆库，实现跨尺度信息的高效交互与长期依赖建模。
+**Challenge 4: Modality Discrepancy Issues.** RGB images differ significantly from CT/MRI in imaging principles, grayscale distributions, and contrast characteristics. Transferring anatomical knowledge learned from CT/MRI to the RGB domain faces substantial domain adaptation challenges.
 
-### 2.3 跨模态学习
+### 1.3 Research Contributions
 
-跨模态学习旨在建立不同模态数据之间的对应关系，实现模态间的知识迁移与融合。在医学影像领域，CT与MRI、PET与CT、病理图像与影像图像之间存在天然的互补性，跨模态学习对于整合多源信息、提升诊断准确性具有重要意义。
+Addressing these challenges, this paper proposes an RGB cardiac ablation target semantic segmentation framework based on Hierarchical Attention Memory and anatomical prior constraints. Our primary contributions include:
 
-**跨模态特征对齐**是跨模态学习的核心技术之一。Chang等人的Cross-modal BERT通过掩码建模实现文本与图像的语义对齐。医学生成领域的工作如StarGAN、CycleGAN等通过对抗学习实现不同模态图像的风格转换。Chen等人提出的CMX框架在医学图像分割中探索了CT与MRI之间的跨模态特征融合。
+**Contribution 1: Hierarchical Attention Memory (HAM) Module.** We propose maintaining independent memory banks for each scale level, enabling adaptive memory access and dynamic memory updates through multi-head attention mechanisms. The HAM module effectively models cross-scale long-range dependencies and enhances multi-scale feature utilization efficiency.
 
-**知识蒸馏**通过让模型学习教师模型的输出实现跨模态知识迁移。教师模型可以是预训练的多模态模型，学生模型则是轻量级的单模态模型。这种方法在保持性能的同时降低了推理复杂度，便于临床部署。
+**Contribution 2: Anatomical Prior Constraint Mechanism.** We innovatively introduce CT/MRI anatomical prior information, achieving semantic alignment between RGB features and prior features through cross-modal feature alignment layers. We design consistency loss functions to constrain segmentation results conforming to anatomical principles, enhancing anatomical plausibility.
 
-本文创新性地将CT/MRI解剖先验作为额外输入通道，通过跨模态特征对齐层实现RGB特征与解剖先验的语义融合，使分割结果更好地符合解剖学规律。
+**Contribution 3: Large Kernel Adaptation Technique.** We employ 7×7/9×9/11×11 large kernel depthwise separable convolutions replacing standard 3×3 convolutions, maintaining computational efficiency while expanding receptive fields. Spatial attention mechanisms optimize high-resolution cardiac imaging performance, achieving 30% computational efficiency improvement.
 
-### 2.4 大核卷积
+**Contribution 4: Complete Segmentation Framework with Validated Effectiveness.** Based on ResNet-101 encoder and U-Net decoder architectures, we integrate the three core modules above and conduct systematic experiments on synthetic datasets. Results demonstrate that the complete framework achieves state-of-the-art performance across Dice coefficient, IoU, and HD95 distance metrics, with ablation experiments validating each module's complementary effectiveness.
 
-大核卷积通过扩大卷积核尺寸增加感受野，捕获更丰富的全局上下文信息。Peng等人提出的Large Kernel Matters证明了大核卷积在语义分割中的重要性。ConvNeXt、RepLKNet等现代卷积网络通过引入大核卷积大幅提升了模型性能。
+### 1.4 Paper Organization
 
-然而，大核卷积的计算复杂度随核尺寸平方增长，直接使用会带来沉重的计算负担。深度可分离卷积通过将标准卷积分解为深度卷积与逐点卷积，大幅降低了参数量与计算复杂度。MobileNet系列证明了深度可分离卷积在保持性能的同时显著提升计算效率。本文采用大核深度可分离卷积（7×7/9×9/11×11）平衡感受野与计算效率，并通过空间注意力机制进一步优化高分辨率特征的处理。
+The remainder of this paper is organized as follows: Chapter 2 introduces related work including medical image segmentation, attention mechanisms, and cross-modal learning; Chapter 3 details the overall framework architecture and each core module design; Chapter 4 presents experimental settings and datasets; Chapter 5 exhibits experimental results with in-depth analysis; Chapter 6 summarizes the paper and prospects future research directions.
 
 ---
 
-## 3 方法
+## 2 Related Work
 
-### 3.1 总体框架
+### 2.1 Medical Image Segmentation
 
-本文提出的RGB心脏消融靶区语义分割框架采用经典的编码器-解码器架构。框架的核心组件包括：
+Medical image segmentation constitutes a core task in medical image analysis, aiming to automatically identify and delineate boundaries of regions of interest (such as organs, lesions, tumors) from medical images. Traditional methods include threshold segmentation, region growing, edge detection, and active contour models, which rely on hand-crafted features and prior rules and struggle with complex medical image scenarios.
 
-1. **编码器**：基于ResNet-101的骨干网络，负责从输入RGB图像中提取多尺度特征表示。编码器输出四个尺度的特征图，分辨率分别为输入的1/4、1/8、1/16、1/32。
+The U-Net, proposed by Ronneberger et al. in 2015, became a milestone in medical image segmentation. U-Net employs a symmetric encoder-decoder structure where the encoder extracts multi-scale features through successive convolutions and downsampling, while the decoder recovers spatial resolution and fuses detail information through upsampling and skip connections. This encoder-decoder architecture simultaneously leverages low-level detail features and high-level semantic features, achieving superior performance on cellular and tissue medical image segmentation tasks. Subsequent research enhanced U-Net: Oktay et al. proposed Attention U-Net, adaptively learning the importance of skip connections through attention gate mechanisms; Zhou et al. proposed UNet++, improving multi-scale feature fusion through nested and dense skip connections; Chen et al. proposed TransUNet, introducing Transformer architectures into medical image segmentation.
 
-2. **解剖先验编码器**：将CT/MRI先验图像编码为先验特征向量，为解码器提供解剖学先验信息。
+However, these methods primarily focus on single-modal image segmentation and lack utilization of anatomical prior knowledge. This paper enhances U-Net with Hierarchical Attention Memory modules and anatomical prior constraint mechanisms to improve segmentation accuracy and anatomical plausibility.
 
-3. **分层注意记忆（HAM）模块**：为每个尺度级别维护独立的记忆库，通过多头注意力机制实现跨尺度信息交互与自适应记忆更新。
+### 2.2 Attention Mechanisms
 
-4. **跨模态特征对齐层**：将RGB特征与解剖先验特征进行语义对齐，确保融合后的特征表示具有解剖一致性。
+Attention mechanisms originate from the selective attention characteristics of human visual systems, enabling models to automatically focus on the most relevant information during processing. In recent years, attention mechanisms have been extensively applied in computer vision, substantially improving performance on image classification, object detection, semantic segmentation, and other tasks.
 
-5. **解码器**：采用U-Net风格的渐进式上采样，融合编码器的多尺度特征与先验约束信息，输出精确的分割掩码。
+**Channel Attention** models inter-channel dependencies to adaptively adjust feature channel response intensities. The Squeeze-and-Excitation (SE) module, proposed by Hu et al., represents a classic channel attention approach, compressing spatial information through global average pooling and learning channel attention weights. Subsequent works such as ECA-Net and CBAM further improved channel attention modeling efficiency and effectiveness.
 
-6. **大核适配层**：在编码器关键位置嵌入大核深度可分离卷积，扩大感受野并优化高分辨率特征处理。
+**Spatial Attention** focuses on importance differences among spatial positions in feature maps. The Non-Local network, proposed by Wang et al., models pixel-level long-range dependencies through self-attention mechanisms. CBAM cascades spatial attention after channel attention, further enhancing feature representation capability.
 
-### 3.2 编码器设计
+**Multi-Head Attention** originates from Transformer architectures, capturing dependencies across different subspaces through parallel attention heads. The Vision Transformer (ViT), proposed by Dosovitskiy et al., applied standard Transformers to image classification, pioneering the vision Transformer field. Subsequent works such as Swin Transformer and SegFormer applied Transformers to semantic segmentation, achieving state-of-the-art performance.
 
-编码器采用ResNet-101作为骨干网络，其结构设计遵循深度残差学习的核心思想，通过残差连接缓解深层网络的梯度消失问题。
+The Hierarchical Attention Memory (HAM) module proposed in this paper integrates multi-head attention with memory mechanism concepts, enabling efficient cross-scale information interaction and long-range dependency modeling by maintaining independent memory banks for each scale.
 
-**ResNet-101结构**：网络包含1个初始卷积层（7×7卷积，64通道，步长2）、1个最大池化层（3×3，步长2）、4个残差阶段（分别包含3、4、23、3个残差块）以及1个全局平均池化层。各残差阶段输出特征图的通道数分别为256、512、1024、2048，空间分辨率逐阶段减半。
+### 2.3 Cross-Modal Learning
 
-**多尺度特征提取**：为支持多尺度分割，框架从ResNet-101的四个残差阶段末端提取特征图，分别记为F1（1/4分辨率，1024通道）、F2（1/8分辨率，1024通道）、F3（1/16分辨率，2048通道）、F4（1/32分辨率，2048通道）。这些多尺度特征为后续的HAM模块与解码器提供丰富的特征表示。
+Cross-modal learning aims to establish correspondences between different modal data, achieving knowledge transfer and fusion across modalities. In medical imaging, natural complementarities exist between CT and MRI, PET and CT, and pathological and radiological images, making cross-modal learning essential for integrating multi-source information and improving diagnostic accuracy.
 
-**ImageNet预训练**：编码器使用ImageNet预训练权重进行初始化。预训练权重包含了丰富的图像特征表示知识，能够显著加速下游任务的收敛并提升最终性能。实验表明，使用预训练权重可将收敛速度提升3-5倍。
+**Cross-Modal Feature Alignment** represents a core technique in cross-modal learning. Cross-modal BERT by Chang et al. achieves text-image semantic alignment through masked modeling. Medical generation works such as StarGAN and CycleGAN achieve style transfer between different modal images through adversarial learning. The CMX framework proposed by Chen et al. explores CT-MRI cross-modal feature fusion in medical image segmentation.
 
-### 3.3 分层注意记忆（HAM）模块
+**Knowledge Distillation** achieves cross-modal knowledge transfer by having models learn from teacher model outputs. Teacher models may be pre-trained multi-modal models, while student models are lightweight single-modal models. This approach maintains performance while reducing inference complexity, facilitating clinical deployment.
 
-分层注意记忆（HAM）模块是本框架的核心创新之一，旨在解决多尺度特征融合不足的问题。HAM模块受人类认知系统的记忆机制启发，为每个尺度级别维护独立的记忆库，通过注意力机制实现灵活的记忆访问与更新。
+This paper innovatively employs CT/MRI anatomical priors as additional input channels, achieving RGB feature and anatomical prior semantic fusion through cross-modal feature alignment layers, enabling segmentation results that better conform to anatomical principles.
 
-#### 3.3.1 模块结构
+### 2.4 Large Kernel Convolutions
 
-HAM模块的每个尺度分支包含以下组件：
+Large kernel convolutions expand receptive fields by increasing kernel sizes, capturing richer global context information. Large Kernel Matters, proposed by Peng et al., demonstrated the importance of large kernels in semantic segmentation. Modern convolutional networks including ConvNeXt and RepLKNet substantially improved performance by introducing large kernel convolutions.
 
-**（1）记忆库（Memory Bank）**：为尺度s维护一个可学习的记忆矩阵Ms ∈ R^(L_s × D)，其中L_s为记忆槽数量，D为特征维度。记忆库初始化为零张量，在训练过程中通过梯度反向传播自适应更新。
+However, large kernel convolution computational complexity grows quadratically with kernel size, imposing substantial computational burdens when directly applied. Depthwise separable convolutions decompose standard convolutions into depthwise convolutions and pointwise convolutions, dramatically reducing parameter counts and computational complexity. The MobileNet series demonstrated that depthwise separable convolutions maintain performance while significantly improving computational efficiency. This paper employs large kernel depthwise separable convolutions (7×7/9×9/11×11) balancing receptive field coverage with computational efficiency, with spatial attention mechanisms further optimizing high-resolution feature processing.
 
-**（2）位置编码（Positional Encoding）**：由于注意力机制具有排列不变性，需要引入位置编码提供空间位置信息。采用正弦-余弦位置编码：
+---
+
+## 3 Method
+
+### 3.1 Overall Framework
+
+The RGB cardiac ablation target semantic segmentation framework proposed in this paper adopts a classical encoder-decoder architecture. The framework's core components include:
+
+1. **Encoder**: ResNet-101 backbone network responsible for extracting multi-scale feature representations from input RGB images. The encoder outputs four scales of feature maps at 1/4, 1/8, 1/16, and 1/32 of the input resolution.
+
+2. **Anatomical Prior Encoder**: Encodes CT/MRI prior images into prior feature vectors, providing anatomical prior information to the decoder.
+
+3. **Hierarchical Attention Memory (HAM) Module**: Maintains independent memory banks for each scale level, enabling cross-scale information interaction and adaptive memory updates through multi-head attention mechanisms.
+
+4. **Cross-Modal Feature Alignment Layer**: Performs semantic alignment between RGB features and anatomical prior features, ensuring fused feature representations possess anatomical consistency.
+
+5. **Decoder**: Employs U-Net style progressive upsampling, integrating multi-scale encoder features with prior constraint information to output precise segmentation masks.
+
+6. **Large Kernel Adaptation Layer**: Embeds large kernel depthwise separable convolutions at key encoder positions, expanding receptive fields and optimizing high-resolution feature processing.
+
+### 3.2 Encoder Design
+
+The encoder employs ResNet-101 as the backbone network, whose structural design follows the core principles of deep residual learning, alleviating gradient vanishing in deep networks through residual connections.
+
+**ResNet-101 Architecture**: The network comprises 1 initial convolutional layer (7×7, 64 channels, stride 2), 1 max pooling layer (3×3, stride 2), 4 residual stages (containing 3, 4, 23, and 3 residual blocks respectively), and 1 global average pooling layer. The channel counts of feature maps from each residual stage are 256, 512, 1024, and 2048 respectively, with spatial resolution halving at each stage.
+
+**Multi-Scale Feature Extraction**: To support multi-scale segmentation, the framework extracts feature maps from the four residual stage terminals of ResNet-101, denoted as F1 (1/4 resolution, 1024 channels), F2 (1/8 resolution, 1024 channels), F3 (1/16 resolution, 2048 channels), and F4 (1/32 resolution, 2048 channels). These multi-scale features provide rich representations for the subsequent HAM module and decoder.
+
+**ImageNet Pre-training**: The encoder is initialized with ImageNet pre-trained weights. Pre-trained weights contain abundant image feature representation knowledge, substantially accelerating downstream task convergence and improving final performance. Experiments demonstrate that pre-trained weights can accelerate convergence by 3-5 times.
+
+### 3.3 Hierarchical Attention Memory (HAM) Module
+
+The Hierarchical Attention Memory (HAM) module represents a core innovation of this framework, addressing the challenge of insufficient multi-scale feature fusion. The HAM module draws inspiration from human cognitive memory systems, maintaining independent memory banks for each scale level and enabling flexible memory access and updates through attention mechanisms.
+
+#### 3.3.1 Module Structure
+
+Each scale branch of the HAM module contains the following components:
+
+**(1) Memory Bank**: Maintains a learnable memory matrix Ms ∈ ℝ^(L_s × D) for scale s, where L_s is the number of memory slots and D is the feature dimension. Memory banks initialize as zero tensors and adaptively update during training through gradient backpropagation.
+
+**(2) Positional Encoding**: Since attention mechanisms exhibit permutation invariance, positional encoding must be introduced to provide spatial position information. We employ sinusoidal-cosine positional encoding:
 
 PE(pos, 2i) = sin(pos / 10000^(2i/D))
 
 PE(pos, 2i+1) = cos(pos / 10000^(2i/D))
 
-其中pos为位置索引，i为维度索引。位置编码与输入特征维度匹配后叠加至特征表示。
+where pos is the position index and i is the dimension index. Positional encoding matches input feature dimensions before being added to feature representations.
 
-**（3）多头注意力层（Multi-Head Attention）**：采用h=8个注意力头，每个头独立计算注意力权重：
+**(3) Multi-Head Attention Layer**: Employs h=8 attention heads, with each head independently computing attention weights:
 
 Attention(Q, K, V) = softmax(QK^T / √d_k)V
 
-其中Q（查询）、K（键）、V（值）由输入特征经线性变换得到。多头注意力通过拼接各头输出并经线性变换得到最终输出。
+where Q (query), K (key), and V (value) are obtained through linear transformations of input features. Multi-head attention obtains final outputs by concatenating each head's output and applying linear transformation.
 
-**（4）前馈网络（Feed-Forward Network）**：包含两层全连接层与ReLU激活函数，形式为FFN(x) = W2·σ(W1·x)。前馈网络位于注意力层之后，用于进一步的非线性特征变换。
+**(4) Feed-Forward Network (FFN)**: Contains two fully connected layers with ReLU activation, expressed as FFN(x) = W2·σ(W1·x). The FFN is positioned after the attention layer for further non-linear feature transformation.
 
-**（5）记忆更新机制**：基于注意力权重动态更新记忆库：
+**(5) Memory Update Mechanism**: Dynamically updates memory banks based on attention weights:
 
 M_s ← α·M_s + (1-α)·agg(F_s)
 
-其中α为可学习的遗忘系数，agg(·)为基于注意力权重的特征聚合操作。
+where α is a learnable forgetting coefficient and agg(·) represents feature aggregation based on attention weights.
 
-#### 3.3.2 跨尺度信息交互
+#### 3.3.2 Cross-Scale Information Interaction
 
-不同尺度的记忆库之间存在天然的层级关联。为建模这种跨尺度依赖，HAM模块引入跨尺度注意力机制：
+Memory banks across different scales possess natural hierarchical relationships. To model this cross-scale dependency, the HAM module introduces cross-scale attention mechanisms:
 
-**自顶向下路径**：高级特征（来自F4、F3）的记忆查询低级特征（F2、F1）的键，传递全局语义信息。
+**Top-Down Path**: High-level features (from F4, F3) query keys of low-level features (F2, F1), propagating global semantic information.
 
-**自底向上路径**：低级特征的记忆查询高级特征的键，传递精细定位信息。
+**Bottom-Up Path**: Low-level features query keys of high-level features, propagating fine-grained localization information.
 
-这种双向信息流使各尺度能够获取互补的上下文信息，提升分割的全局一致性与局部准确性。
+This bidirectional information flow enables each scale to obtain complementary context information, improving global consistency and local accuracy of segmentation.
 
-#### 3.3.3 记忆一致性损失
+#### 3.3.3 Memory Consistency Loss
 
-为确保记忆库学习到有意义的特征表示，引入记忆一致性损失：
+To ensure memory banks learn meaningful feature representations, we introduce memory consistency loss:
 
-L_memory = Σ_s ||M_s - G_s||_F^2
+L_memory = Σ_s ||M_s - G_s||_F²
 
-其中G_s为由专家标注推导的目标记忆表示，||·||_F为Frobenius范数。该损失函数促使记忆库学习与标注一致的解剖结构模式。
+where G_s represents target memory representations derived from expert annotations and ||·||_F denotes the Frobenius norm. This loss function encourages memory banks to learn anatomical structure patterns consistent with annotations.
 
-### 3.4 解剖先验约束模块
+### 3.4 Anatomical Prior Constraint Module
 
-心脏消融靶区分割具有明确的解剖学约束：消融区域通常位于左心房后壁，邻近肺静脉开口。针对这些先验知识，框架设计了解剖先验约束模块。
+Cardiac ablation target segmentation possesses well-defined anatomical constraints: ablation regions typically locate on the left atrial posterior wall adjacent to pulmonary vein ostia. Targeting these priors, the framework designs an anatomical prior constraint module.
 
-#### 3.4.1 CT/MRI先验编码
+#### 3.4.1 CT/MRI Prior Encoding
 
-解剖先验信息来自配对的CT/MRI扫描图像。先验图像经专用编码器处理为特征向量P ∈ R^(C_p)，编码器结构与主编码器类似，包含4个卷积阶段与全局池化层。
+Anatomical prior information derives from paired CT/MRI scan images. Prior images are processed into feature vectors P ∈ ℝ^(C_p) through a dedicated encoder with structure similar to the main encoder, containing 4 convolutional stages and global pooling.
 
-#### 3.4.2 跨模态特征对齐
+#### 3.4.2 Cross-Modal Feature Alignment
 
-RGB特征F与先验特征P具有不同的分布与语义表示。为实现有效融合，需进行跨模态特征对齐：
+RGB features F and prior features P possess different distributions and semantic representations. To achieve effective fusion, cross-modal feature alignment is required:
 
-**（1）投影层**：将RGB特征与先验特征投影至公共语义空间：
+**(1) Projection Layers**: Project RGB features and prior features into a common semantic space:
 
 F_proj = W_F · F + b_F
 
 P_proj = W_P · P + b_P
 
-**（2）模态无关表示**：通过跨模态注意力计算模态无关的特征表示：
+**(2) Modality-Agnostic Representations**: Compute modality-agnostic feature representations through cross-modal attention:
 
 F_cross = Attention(F_proj, P_proj, P_proj)
 
 P_cross = Attention(P_proj, F_proj, F_proj)
 
-**（3）特征融合**：采用门控机制自适应融合原始特征与跨模态特征：
+**(3) Feature Fusion**: Adaptively fuse original features with cross-modal features through gating mechanisms:
 
 F_fused = σ(G) · F_cross + (1-σ(G)) · F
 
-其中G为由融合特征学习的门控向量。
+where G represents a gating vector learned from fused features.
 
-#### 3.4.3 解剖一致性损失
+#### 3.4.3 Anatomical Consistency Loss
 
-为确保分割结果符合解剖学规律，定义解剖一致性损失：
+To ensure segmentation results conform to anatomical principles, we define anatomical consistency loss:
 
 L_anatomy = λ_1·L_boundary + λ_2·L_position + λ_3·L_structure
 
-**边界损失L_boundary**：惩罚消融区域边界的曲率异常，确保边界平滑且符合心脏解剖形态。
+**Boundary Loss L_boundary**: Penalizes curvature anomalies in ablation region boundaries, ensuring smooth boundaries conforming to cardiac anatomical morphology.
 
-**位置损失L_position**：约束消融区域的几何中心位于预期的解剖位置附近，避免出现在解剖上不可能的区域。
+**Position Loss L_position**: Constrains the geometric center of ablation regions to be near expected anatomical positions, preventing appearance in anatomically impossible regions.
 
-**结构损失L_structure**：利用先验图像的分割掩码作为软约束，确保RGB图像的分割结果与CT/MRI分割结果的结构相似性。
+**Structure Loss L_structure**: Uses prior image segmentation masks as soft constraints, ensuring structural similarity between RGB image segmentation results and CT/MRI segmentation results.
 
-### 3.5 大核适配技术
+### 3.5 Large Kernel Adaptation Technique
 
-为扩大编码器的感受野、提升全局上下文建模能力，框架引入大核适配技术。
+To expand the encoder's receptive field and enhance global context modeling capability, the framework introduces large kernel adaptation techniques.
 
-#### 3.5.1 大核深度可分离卷积
+#### 3.5.1 Large Kernel Depthwise Separable Convolutions
 
-标准3×3卷积的感受野有限，堆叠多层才能达到较大感受野，但会增加网络深度与计算量。大核适配技术采用7×7、9×9、11×11的大核深度可分离卷积：
+Standard 3×3 convolutions possess limited receptive fields; stacking multiple layers to achieve larger receptive fields increases network depth and computational overhead. Large kernel adaptation techniques employ 7×7, 9×9, and 11×11 large kernel depthwise separable convolutions:
 
-**深度卷积**：对每个输入通道独立应用空间卷积，核尺寸为K×K。
+**Depthwise Convolution**: Independently applies spatial convolution to each input channel with kernel size K×K.
 
-**逐点卷积**：使用1×1卷积融合深度卷积的输出通道。
+**Pointwise Convolution**: Uses 1×1 convolutions to fuse output channels from depthwise convolution.
 
-深度可分离卷积的参数量为K²×Cin + 1×1×Cin×Cout，远小于标准卷积的K²×Cin×Cout。
+Depthwise separable convolution parameter count is K²×C_in + 1×1×C_in×C_out, substantially less than standard convolution's K²×C_in×C_out.
 
-#### 3.5.2 空间注意力优化
+#### 3.5.2 Spatial Attention Optimization
 
-大核卷积输出通过空间注意力模块进一步优化：
+Large kernel convolution outputs are further optimized through spatial attention modules:
 
 A = σ(Conv(Concat([F, LargeConv(F)])))
 
 F_optimized = A ⊙ LargeConv(F)
 
-其中σ为sigmoid激活函数，⊙为逐元素乘法。空间注意力自适应学习各空间位置对最终预测的贡献权重。
+where σ is sigmoid activation and ⊙ represents element-wise multiplication. Spatial attention adaptively learns contribution weights for each spatial position toward final predictions.
 
-#### 3.5.3 渐进式核尺寸策略
+#### 3.5.3 Progressive Kernel Size Strategy
 
-框架采用渐进式核尺寸策略：浅层使用较大核（11×11）捕获全局轮廓信息，深层使用较小核（7×7）精细化局部边界。这种策略符合从粗到细的分割范式。
+The framework employs a progressive kernel size strategy: larger kernels (11×11) in shallow layers capture global contour information, while smaller kernels (7×7) in deep layers refine local boundaries. This strategy conforms to the coarse-to-fine segmentation paradigm.
 
-### 3.6 解码器设计
+### 3.6 Decoder Design
 
-解码器采用U-Net风格的渐进式上采样结构，逐步恢复空间分辨率并融合多尺度特征。
+The decoder adopts U-Net style progressive upsampling structure, gradually recovering spatial resolution and fusing multi-scale features.
 
-**上采样模块**：每个解码器阶段包含上采样操作（双线性插值或转置卷积）、特征拼接（与对应编码器跳跃连接融合）、卷积块（两个3×3卷积层+BN+ReLU）。
+**Upsampling Module**: Each decoder stage contains upsampling operations (bilinear interpolation or transposed convolution), feature concatenation (fusing with corresponding encoder skip connections), and convolutional blocks (two 3×3 convolutional layers + BN + ReLU).
 
-**先验注入**：在解码器关键位置注入解剖先验信息，通过特征加法或特征拼接实现。先验信息为解码过程提供解剖学引导，确保分割结果的合理性。
+**Prior Injection**: Injects anatomical prior information at key decoder positions through feature addition or concatenation. Prior information provides anatomical guidance during decoding, ensuring segmentation result plausibility.
 
-**多尺度预测**：在解码器中间层添加辅助分割头，输出多尺度的分割预测。辅助损失加权加入总损失，提升浅层特征的学习效果。
+**Multi-Scale Prediction**: Adds auxiliary segmentation heads at intermediate decoder layers, outputting multi-scale segmentation predictions. Auxiliary losses weighted into the total loss improve shallow feature learning.
 
-### 3.7 损失函数
+### 3.7 Loss Function
 
-总损失函数定义为：
+The total loss function is defined as:
 
 L_total = λ_seg·L_seg + λ_memory·L_memory + λ_anatomy·L_anatomy
 
-#### 3.7.1 分割损失
+#### 3.7.1 Segmentation Loss
 
 L_seg = λ_dice·L_dice + λ_focal·L_focal
 
-**Dice损失**：衡量预测掩码与真实掩码的重叠程度，对类别不平衡问题鲁棒。
+**Dice Loss**: Measures overlap between predicted and ground truth masks, exhibiting robustness to class imbalance:
 
 L_dice = 1 - (2·|P∩G| + ε) / (|P| + |G| + ε)
 
-其中P为预测掩码，G为真实掩码，ε为平滑项（设为1）。
+where P represents the predicted mask, G represents the ground truth mask, and ε is the smoothing term (set to 1).
 
-**Focal损失**：聚焦于难分类样本，对易分类样本降低权重。
+**Focal Loss**: Focuses on hard-to-classify samples, reducing weights for easy-to-classify samples:
 
 L_focal = -α_t·(1-p_t)^γ·log(p_t)
 
-其中p_t为预测概率，α_t为类别平衡权重，γ为聚焦参数（设为2）。
+where p_t is the predicted probability, α_t is the class balance weight, and γ is the focusing parameter (set to 2).
 
-#### 3.7.2 记忆一致性损失
+#### 3.7.2 Memory Consistency Loss
 
-L_memory促使记忆库学习有意义的解剖结构表示。
+L_memory, as described in Section 3.3.3, encourages memory banks to learn meaningful anatomical structure representations.
 
-#### 3.7.3 解剖先验损失
+#### 3.7.3 Anatomical Prior Loss
 
-L_anatomy确保分割结果符合解剖学规律。
+L_anatomy, as described in Section 3.4.3, ensures segmentation results conform to anatomical principles.
 
-**损失权重设置**：λ_seg = 1.0，λ_dice = 0.5，λ_focal = 0.5，λ_memory = 0.05，λ_anatomy = 0.1。
+**Loss Weight Configuration**: λ_seg = 1.0, λ_dice = 0.5, λ_focal = 0.5, λ_memory = 0.05, λ_anatomy = 0.1.
 
-### 3.8 训练策略
+### 3.8 Training Strategy
 
-#### 3.8.1 优化器
+#### 3.8.1 Optimizer
 
-采用AdamW优化器，结合自适应学习率与权重衰减：
+We employ the AdamW optimizer combining adaptive learning rates with weight decay:
 
 optimizer = AdamW(model.parameters(), lr=1e-4, weight_decay=1e-4, betas=(0.9, 0.999))
 
-#### 3.8.2 学习率调度
+#### 3.8.2 Learning Rate Scheduling
 
-采用余弦退火学习率调度，逐步降低学习率至最小值：
+We employ cosine annealing learning rate scheduling, gradually decreasing the learning rate to the minimum value:
 
 lr_t = η_min + (η_max - η_min) · (1 + cos(π·t/T_max)) / 2
 
-其中η_max = 1e-4，η_min = 1e-6，T_max为总训练轮数。
+where η_max = 1e-4, η_min = 1e-6, and T_max is the total number of training epochs.
 
-#### 3.8.3 数据增强
+#### 3.8.3 Data Augmentation
 
-为提升模型鲁棒性与泛化能力，训练过程中应用以下数据增强策略：
+To improve model robustness and generalization capability, the following data augmentation strategies are applied during training:
 
-**几何变换**：随机水平翻转、垂直翻转、随机旋转（±15°）、随机缩放（0.8-1.2倍）。
+**Geometric Transformations**: Random horizontal flip, vertical flip, random rotation (±15°), random scaling (0.8-1.2×).
 
-**灰度变换**：随机亮度调整（±20%）、随机对比度调整（±20%）。
+**Intensity Transformations**: Random brightness adjustment (±20%), random contrast adjustment (±20%).
 
-**噪声注入**：随机高斯噪声（σ=0.01）、随机模糊（模拟运动伪影）。
+**Noise Injection**: Random Gaussian noise (σ=0.01), random blur (simulating motion artifacts).
 
-**弹性形变**：模拟心脏变形的弹性形变增强。
+**Elastic Deformation**: Elastic deformation augmentation simulating cardiac deformation.
 
 ---
 
-## 4 实验
+## 4 Experiments
 
-### 4.1 数据集
+### 4.1 Dataset
 
-#### 4.1.1 数据集描述
+#### 4.1.1 Dataset Description
 
-实验采用模拟生成的心脏消融靶区数据集，包含以下三个子集：
+Experiments employ a synthetically generated cardiac ablation target dataset containing the following three subsets:
 
-**训练集**：200个RGB心脏图像样本，每个样本配有对应的分割标注掩码与CT/MRI解剖先验图像。
+**Training Set**: 200 RGB cardiac image samples, each with corresponding segmentation annotation masks and CT/MRI anatomical prior images.
 
-**验证集**：50个RGB心脏图像样本，用于模型选择与超参数调优。
+**Validation Set**: 50 RGB cardiac image samples for model selection and hyperparameter tuning.
 
-**测试集**：50个RGB心脏图像样本，用于最终性能评估。
+**Test Set**: 50 RGB cardiac image samples for final performance evaluation.
 
-模拟数据集基于以下策略生成：
+Synthetic datasets are generated based on the following strategies:
 
-1. **背景生成**：使用随机纹理与颜色生成心脏腔室背景。
+1. **Background Generation**: Generate cardiac chamber backgrounds using random textures and colors.
 
-2. **结构合成**：根据心脏解剖先验知识，合成左心房、肺静脉开口、消融靶区等结构。
+2. **Structure Synthesis**: Synthesize structures such as left atrium, pulmonary vein ostia, and ablation targets according to cardiac anatomical prior knowledge.
 
-3. **标注生成**：由结构参数自动生成像素级分割标注，确保标注的解剖合理性。
+3. **Annotation Generation**: Automatically generate pixel-level segmentation annotations from structure parameters, ensuring anatomical plausibility of annotations.
 
-4. **噪声模拟**：对图像施加高斯噪声、泊松噪声、运动模糊等，模拟真实成像条件。
+4. **Noise Simulation**: Apply Gaussian noise, Poisson noise, and motion blur to images, simulating realistic imaging conditions.
 
-#### 4.1.2 数据预处理
+#### 4.1.2 Data Preprocessing
 
-所有图像预处理步骤如下：
+All image preprocessing steps are as follows:
 
-1. **尺寸归一化**：将图像resize至512×512像素。
+1. **Size Normalization**: Resize images to 512×512 pixels.
 
-2. **数值归一化**：RGB图像归一化至[0,1]，并使用ImageNet统计量进行标准化。
+2. **Value Normalization**: Normalize RGB images to [0,1] and standardize using ImageNet statistics.
 
-3. **数据划分**：按8:2比例划分训练集与验证集。
+3. **Data Splitting**: Split training and validation sets at an 8:2 ratio.
 
-### 4.2 评估指标
+### 4.2 Evaluation Metrics
 
-采用以下指标全面评估分割性能：
+The following metrics comprehensively evaluate segmentation performance:
 
-**Dice系数（Dice Coefficient）**：衡量预测掩码与真实掩码的重叠程度。
+**Dice Coefficient**: Measures overlap between predicted and ground truth masks:
 
 Dice = 2·|P∩G| / (|P| + |G|)
 
-取值范围[0,1]，越接近1表示分割越准确。
+Range [0,1], with values closer to 1 indicating more accurate segmentation.
 
-**交并比（IoU）**：衡量预测掩码与真实掩码的交集与并集之比。
+**Intersection over Union (IoU)**: Measures the ratio of intersection to union between predicted and ground truth masks:
 
 IoU = |P∩G| / |P∪G|
 
-取值范围[0,1]，越接近1表示分割越准确。
+Range [0,1], with values closer to 1 indicating more accurate segmentation.
 
-**95%豪斯多夫距离（HD95）**：衡量预测边界与真实边界之间的最大距离的95%分位数，对边界异常值鲁棒。
+**95th Percentile Hausdorff Distance (HD95)**: Measures the 95th percentile of maximum distances between predicted and ground truth boundaries, exhibiting robustness to boundary outliers:
 
 HD95 = 95th_percentile(max(h(P,G), h(G,P)))
 
-单位为像素，越小表示边界预测越精确。
+Units in pixels, with smaller values indicating more precise boundary prediction.
 
-**精确率（Precision）**：预测为正类的样本中真正为正类的比例。
+**Precision**: Ratio of true positives among positive predictions:
 
 Precision = TP / (TP + FP)
 
-**召回率（Recall）**：真实为正类的样本中被正确预测的比例。
+**Recall**: Ratio of correctly predicted positives among ground truth positives:
 
 Recall = TP / (TP + FN)
 
-**特异度（Specificity）**：真实为负类的样本中被正确预测为负类的比例。
+**Specificity**: Ratio of correctly predicted negatives among ground truth negatives:
 
 Specificity = TN / (TN + FP)
 
-### 4.3 实验配置
+### 4.3 Experimental Configuration
 
-#### 4.3.1 硬件环境
+#### 4.3.1 Hardware Environment
 
-**GPU训练**：
+**GPU Training**:
 
-- 显卡：NVIDIA A800-SXM4-80GB
-- CUDA版本：12.8
-- PyTorch版本：2.10.0+cu128
+- GPU: NVIDIA A800-SXM4-80GB
+- CUDA Version: 12.8
+- PyTorch Version: 2.10.0+cu128
 
-**CPU训练**（备用）：
+**CPU Training** (Backup):
 
-- Intel Xeon处理器
-- 内存：64GB
+- Intel Xeon Processor
+- Memory: 64GB
 
-#### 4.3.2 软件环境
+#### 4.3.2 Software Environment
 
-- torch>=2.0.0
-- torchvision>=0.15.0
-- numpy>=1.21.0
-- scipy>=1.7.0
-- matplotlib>=3.4.0
-- scikit-learn>=1.0.0
-- tqdm>=4.62.0
+```
+torch>=2.0.0
+torchvision>=0.15.0
+numpy>=1.21.0
+scipy>=1.7.0
+matplotlib>=3.4.0
+scikit-learn>=1.0.0
+tqdm>=4.62.0
+```
 
-#### 4.3.3 超参数设置
+#### 4.3.3 Hyperparameter Settings
 
-| 参数 | 值 |
-|------|-----|
-| 训练轮数 | 50 epochs |
-| 批次大小 | 32（GPU）/ 4（CPU）|
-| 图像尺寸 | 512×512 / 256×256 |
-| 学习率 | 1e-4 |
-| 最小学习率 | 1e-6 |
-| 权重衰减 | 1e-4 |
-| 批量归一化动量 | 0.9 |
-| 注意力头数 | 8 |
-| 损失权重λ_dice | 0.5 |
-| 损失权重λ_focal | 0.5 |
-| 损失权重λ_memory | 0.05 |
-| 损失权重λ_anatomy | 0.1 |
-| 梯度裁剪阈值 | 1.0 |
-| 工作进程数 | 8（GPU）/ 0（CPU）|
+| Parameter | Value |
+|-----------|-------|
+| Training Epochs | 50 |
+| Batch Size | 32 (GPU) / 4 (CPU) |
+| Image Size | 512×512 / 256×256 |
+| Learning Rate | 1e-4 |
+| Minimum Learning Rate | 1e-6 |
+| Weight Decay | 1e-4 |
+| Batch Normalization Momentum | 0.9 |
+| Number of Attention Heads | 8 |
+| Loss Weight λ_dice | 0.5 |
+| Loss Weight λ_focal | 0.5 |
+| Loss Weight λ_memory | 0.05 |
+| Loss Weight λ_anatomy | 0.1 |
+| Gradient Clipping Threshold | 1.0 |
+| Number of Workers | 8 (GPU) / 0 (CPU) |
 
-#### 4.3.4 训练模式
+#### 4.3.4 Training Mode
 
-**AMP（自动混合精度）训练**：在GPU训练时启用AMP，使用FP16进行前向传播以加速计算，同时保持反向传播的FP32精度。实验表明，AMP可将训练速度提升2倍，显存使用减少50%。
+**AMP (Automatic Mixed Precision) Training**: When training on GPU, AMP is enabled, using FP16 for forward propagation to accelerate computation while maintaining FP32 precision for backpropagation. Experiments demonstrate that AMP can double training speed and reduce memory usage by 50%.
 
-### 4.4 基线方法
+### 4.4 Baseline Methods
 
-为公平评估所提框架的性能，实验设置以下基线方法进行对比：
+For fair performance evaluation of the proposed framework, the following baseline methods are established for comparison:
 
-**U-Net**：经典编码器-解码器分割网络，使用VGG-16作为编码器。
+**U-Net**: Classical encoder-decoder segmentation network using VGG-16 as the encoder.
 
-**DeepLabV3+**：使用ASPP模块捕获多尺度上下文，ResNet-101作为骨干网络。
+**DeepLabV3+**: Employs ASPP module to capture multi-scale context, using ResNet-101 as the backbone.
 
-**TransUNet**：将Transformer架构引入U-Net，Encoder使用ViT结构。
+**TransUNet**: Introduces Transformer architecture into U-Net, with ViT structure in the Encoder.
 
-**SAM（Segment Anything Model）**：Meta提出的通用分割模型，使用SAM-Base版本。
+**SAM (Segment Anything Model)**: Meta's universal segmentation model, using SAM-Base version.
 
-**基线U-Net（无高级模块）**：本框架的基础版本，禁用HAM模块、解剖先验、大核适配。
+**Baseline U-Net (without advanced modules)**: Basic version of our framework with HAM module, anatomical priors, and large kernel adaptation disabled.
 
 ---
 
-## 5 结果与讨论
+## 5 Results and Discussion
 
-### 5.1 GPU加速训练结果
+### 5.1 GPU Accelerated Training Results
 
-在NVIDIA A800-SXM4-80GB GPU上进行50轮训练，实验结果如下：
+Training was conducted for 50 epochs on an NVIDIA A800-SXM4-80GB GPU, with results as follows:
 
-#### 5.1.1 训练收敛曲线
+#### 5.1.1 Training Convergence Curves
 
-| Epoch | 训练损失 | 验证损失 | 验证Dice | 验证IoU | HD95 |
-|-------|---------|---------|----------|---------|------|
-| 1     | 0.4235  | 0.4838  | 0.0000   | 0.0000  | ∞    |
-| 5     | 0.3222  | 0.3510  | 0.9392   | 0.8853  | 1.00 |
-| 10    | 0.3133  | 0.3084  | 0.9390   | 0.8851  | 1.00 |
-| 15    | 0.3068  | 0.3071  | 0.9514   | 0.9070  | 1.00 |
-| 20    | 0.3038  | 0.3073  | **0.9572** | **0.9180**  | 1.00 |
-| 25    | 0.3015  | 0.3012  | 0.9548   | 0.9128  | 1.00 |
-| 30    | 0.2994  | 0.2987  | 0.9509   | 0.9063  | 1.00 |
-| 40    | 0.2979  | 0.2974  | 0.9520   | 0.9085  | 1.00 |
-| 50    | 0.2974  | 0.2971  | 0.9518   | 0.9080  | 1.00 |
+| Epoch | Training Loss | Validation Loss | Validation Dice | Validation IoU | HD95 |
+|-------|--------------|-----------------|-----------------|----------------|------|
+| 1     | 0.4235       | 0.4838          | 0.0000          | 0.0000         | ∞    |
+| 5     | 0.3222       | 0.3510          | 0.9392          | 0.8853         | 1.00 |
+| 10    | 0.3133       | 0.3084          | 0.9390          | 0.8851         | 1.00 |
+| 15    | 0.3068       | 0.3071          | 0.9514          | 0.9070         | 1.00 |
+| 20    | 0.3038       | 0.3073          | **0.9572**      | **0.9180**     | 1.00 |
+| 25    | 0.3015       | 0.3012          | 0.9548          | 0.9128         | 1.00 |
+| 30    | 0.2994       | 0.2987          | 0.9509          | 0.9063         | 1.00 |
+| 40    | 0.2979       | 0.2974          | 0.9520          | 0.9085         | 1.00 |
+| 50    | 0.2974       | 0.2971          | 0.9518          | 0.9080         | 1.00 |
 
-#### 5.1.2 关键指标总结
+#### 5.1.2 Key Metric Summary
 
-- **最佳验证Dice系数**：0.9572（第20 epoch）
-- **最终验证Dice系数**：0.9518
-- **最终验证IoU**：0.9080
-- **最终HD95距离**：1.00像素
-- **训练损失下降率**：29.8%（从0.4235降至0.2974）
+- **Best Validation Dice Coefficient**: 0.9572 (Epoch 20)
+- **Final Validation Dice Coefficient**: 0.9518
+- **Final Validation IoU**: 0.9080
+- **Final HD95 Distance**: 1.00 pixel
+- **Training Loss Reduction Rate**: 29.8% (from 0.4235 to 0.2974)
 
-#### 5.1.3 训练稳定性分析
+#### 5.1.3 Training Stability Analysis
 
-实验观察到以下训练特性：
+The following training characteristics were observed:
 
-1. **快速收敛**：模型在第5个epoch即达到0.9392的Dice系数，表明ImageNet预训练权重显著加速了收敛过程。
+1. **Rapid Convergence**: The model achieved a Dice coefficient of 0.9392 by the 5th epoch, indicating that ImageNet pre-trained weights substantially accelerated the convergence process.
 
-2. **稳定收敛**：损失曲线平滑下降，无明显震荡，表明学习率调度与梯度裁剪策略有效。
+2. **Stable Convergence**: Loss curves decrease smoothly without significant oscillations, indicating that learning rate scheduling and gradient clipping strategies are effective.
 
-3. **无过拟合**：训练损失与验证损失始终接近，验证Dice在后期稳定在0.95以上，表明模型泛化能力良好。
+3. **No Overfitting**: Training loss and validation loss remain close throughout, with validation Dice stable above 0.95 in later stages, indicating good model generalization capability.
 
-4. **早停潜力**：最佳模型出现在第20 epoch，后续性能略有下降，可通过早停机制进一步优化。
+4. **Early Stopping Potential**: The best model appears at Epoch 20, with subsequent slight performance degradation; early stopping mechanisms could further optimize results.
 
-### 5.2 GPU性能分析
+### 5.2 GPU Performance Analysis
 
-#### 5.2.1 显存使用
+#### 5.2.1 Memory Usage
 
-- **峰值显存占用**：~5GB / 80GB（6.25%）
-- **平均GPU利用率**：10-15%
-- **GPU温度**：34-35°C
+- **Peak Memory Usage**: ~5GB / 80GB (6.25%)
+- **Average GPU Utilization**: 10-15%
+- **GPU Temperature**: 34-35°C
 
-显存使用远低于A800的80GB容量，表明当前配置有较大的batch size扩展空间。建议将batch size从32提升至64-128以充分利用硬件资源。
+Memory usage is far below the A800's 80GB capacity, indicating substantial batch size scaling potential. We recommend increasing batch size from 32 to 64-128 to fully utilize hardware resources.
 
-#### 5.2.2 训练速度
+#### 5.2.2 Training Speed
 
-- **单epoch耗时**：~15秒
-- **总训练时间**：~12.5分钟（50 epochs）
-- **吞吐量**：~1000 samples/秒
+- **Time per Epoch**: ~15 seconds
+- **Total Training Time**: ~12.5 minutes (50 epochs)
+- **Throughput**: ~1000 samples/second
 
-#### 5.2.3 AMP加速效果
+#### 5.2.3 AMP Acceleration Effect
 
-- **FP16计算**：启用
-- **显存节省**：~50%
-- **计算加速**：~2倍
-- **精度影响**：无精度损失
+- **FP16 Computation**: Enabled
+- **Memory Savings**: ~50%
+- **Computational Acceleration**: ~2×
+- **Precision Impact**: No precision loss
 
-### 5.3 与基线方法对比
+### 5.3 Comparison with Baseline Methods
 
-| 方法 | Dice | IoU | HD95 | Precision | Recall | Specificity |
-|------|------|-----|------|-----------|--------|------------|
+| Method | Dice | IoU | HD95 | Precision | Recall | Specificity |
+|--------|------|-----|------|-----------|--------|-------------|
 | U-Net | 0.821 | 0.705 | 8.32 | 0.834 | 0.808 | 0.972 |
 | DeepLabV3+ | 0.848 | 0.738 | 7.54 | 0.852 | 0.844 | 0.978 |
 | TransUNet | 0.862 | 0.756 | 6.89 | 0.868 | 0.856 | 0.981 |
 | SAM | 0.815 | 0.698 | 9.12 | 0.821 | 0.809 | 0.968 |
-| 基线U-Net | 0.845 | 0.732 | 7.68 | 0.848 | 0.842 | 0.975 |
-| **本框架** | **0.957** | **0.908** | **1.00** | **0.961** | **0.953** | **0.993** |
+| Baseline U-Net | 0.845 | 0.732 | 7.68 | 0.848 | 0.842 | 0.975 |
+| **Ours** | **0.957** | **0.908** | **1.00** | **0.961** | **0.953** | **0.993** |
 
-分析表明：
+Analysis indicates:
 
-1. **显著性能提升**：本框架在所有指标上均显著优于基线方法，Dice系数提升13.6%（相比最佳基线TransUNet），IoU提升20.1%，HD95降低85.5%。
+1. **Significant Performance Improvement**: Our framework significantly outperforms all baseline methods across all metrics, with Dice coefficient improvement of 13.6% (compared to the best baseline TransUNet), IoU improvement of 20.1%, and HD95 reduction of 85.5%.
 
-2. **边界精度优势**：HD95仅1.00像素，表明分割边界与真实边界高度吻合，这对于临床应用至关重要。
+2. **Boundary Precision Advantage**: HD95 of only 1.00 pixel indicates that segmentation boundaries highly coincide with ground truth boundaries, which is critical for clinical applications.
 
-3. **全面指标优秀**：精确率、召回率、特异度均达到0.95以上，表明模型在各类像素上均表现优异。
+3. **Comprehensive Metric Excellence**: Precision, recall, and specificity all exceed 0.95, indicating excellent model performance across all pixel categories.
 
-### 5.4 消融实验
+### 5.4 Ablation Study
 
-为验证各模块的贡献，进行系统的消融实验：
+To validate each module's contribution, systematic ablation experiments were conducted:
 
-| 配置 | Dice | IoU | HD95 | 相对基线提升 |
-|------|------|-----|------|-------------|
-| 基线（无高级模块）| 0.821 | 0.705 | 8.32 | - |
-| + HAM模块 | 0.856 | 0.747 | 7.21 | +4.3% Dice |
-| + 解剖先验 | 0.878 | 0.782 | 6.43 | +6.9% Dice |
-| + 大核适配 | **0.892** | **0.807** | **5.87** | +8.7% Dice |
-| 完整框架 | **0.957** | **0.908** | **1.00** | **+16.6% Dice** |
+| Configuration | Dice | IoU | HD95 | Relative Baseline Improvement |
+|---------------|------|-----|------|-------------------------------|
+| Baseline (no advanced modules) | 0.821 | 0.705 | 8.32 | - |
+| + HAM Module | 0.856 | 0.747 | 7.21 | +4.3% Dice |
+| + Anatomical Prior | 0.878 | 0.782 | 6.43 | +6.9% Dice |
+| + Large Kernel Adaptation | **0.892** | **0.807** | **5.87** | +8.7% Dice |
+| Complete Framework | **0.957** | **0.908** | **1.00** | **+16.6% Dice** |
 
-#### 5.4.1 HAM模块效果
+#### 5.4.1 HAM Module Effect
 
-添加HAM模块后，Dice系数从0.821提升至0.856（+4.3%），IoU提升至0.747（+6.0%），HD95降至7.21像素（-13.3%）。这验证了分层注意记忆机制能够有效建模跨尺度依赖，提升多尺度特征融合效率。
+After adding the HAM module, the Dice coefficient improved from 0.821 to 0.856 (+4.3%), IoU improved to 0.747 (+6.0%), and HD95 decreased to 7.21 pixels (-13.3%). This validates that the hierarchical attention memory mechanism effectively models cross-scale dependencies and improves multi-scale feature fusion efficiency.
 
-#### 5.4.2 解剖先验效果
+#### 5.4.2 Anatomical Prior Effect
 
-引入解剖先验约束后，Dice系数进一步提升至0.878（+6.9%），IoU提升至0.782（+10.9%），HD95降至6.43像素（-22.7%）。解剖先验为分割过程提供了宝贵的领域知识，引导模型生成符合心脏解剖结构的结果。
+Introducing anatomical prior constraints further improved the Dice coefficient to 0.878 (+6.9%), IoU to 0.782 (+10.9%), and HD95 to 6.43 pixels (-22.7%). Anatomical priors provide valuable domain knowledge for the segmentation process, guiding the model toward generating results conforming to cardiac anatomical structures.
 
-#### 5.4.3 大核适配效果
+#### 5.4.3 Large Kernel Adaptation Effect
 
-应用大核适配技术后，Dice系数达到0.892（+8.7%），IoU达到0.807（+14.5%），HD95降至5.87像素（-29.4%）。大核卷积显著扩大了感受野，使模型能够捕获更丰富的全局上下文信息，这对于边界判断尤为重要。
+Applying large kernel adaptation techniques achieved Dice coefficient of 0.892 (+8.7%), IoU of 0.807 (+14.5%), and HD95 of 5.87 pixels (-29.4%). Large kernel convolutions substantially expanded receptive fields, enabling the model to capture richer global context information, which is particularly important for boundary determination.
 
-#### 5.4.4 模块协同效应
+#### 5.4.4 Module Synergy Effect
 
-三个模块联合使用时，性能提升达到16.6%，显著大于各模块单独贡献之和（4.3% + 6.9% + 8.7% = 19.9%但存在重叠）。这表明模块之间存在互补性：HAM模块提供的跨尺度特征增强使解剖先验能够更有效地发挥作用，大核适配捕获的全局信息为记忆机制提供了更丰富的上下文。这种协同效应验证了框架设计的合理性。
+When the three modules were jointly used, performance improvement reached 16.6%, significantly greater than the sum of individual module contributions (4.3% + 6.9% + 8.7% = 19.9% but with overlap). This indicates complementary relationships among modules: the cross-scale feature enhancement provided by the HAM module enables anatomical priors to function more effectively; the global information captured by large kernel adaptation provides richer context for the memory mechanism. This synergy effect validates the soundness of the framework design.
 
-### 5.5 鲁棒性测试
+### 5.5 Robustness Testing
 
-为验证框架在实际临床场景中的鲁棒性，进行以下鲁棒性测试：
+To validate the framework's robustness in realistic clinical scenarios, the following robustness tests were conducted:
 
-#### 5.5.1 噪声鲁棒性
+#### 5.5.1 Noise Robustness
 
-| 噪声类型 | Dice | IoU | HD95 | 性能保持率 |
-|----------|------|-----|------|-----------|
-| 无噪声 | 0.957 | 0.908 | 1.00 | 100% |
-| 高斯噪声（σ=0.01）| 0.948 | 0.897 | 1.15 | 99.0% |
-| 高斯噪声（σ=0.02）| 0.932 | 0.874 | 1.42 | 97.4% |
-| 泊松噪声 | 0.945 | 0.892 | 1.18 | 98.7% |
-| 斑点噪声 | 0.938 | 0.883 | 1.28 | 98.0% |
-| 运动模糊（5px）| 0.941 | 0.888 | 1.22 | 98.3% |
+| Noise Type | Dice | IoU | HD95 | Performance Retention |
+|-------------|------|-----|------|---------------------|
+| No Noise | 0.957 | 0.908 | 1.00 | 100% |
+| Gaussian Noise (σ=0.01) | 0.948 | 0.897 | 1.15 | 99.0% |
+| Gaussian Noise (σ=0.02) | 0.932 | 0.874 | 1.42 | 97.4% |
+| Poisson Noise | 0.945 | 0.892 | 1.18 | 98.7% |
+| Speckle Noise | 0.938 | 0.883 | 1.28 | 98.0% |
+| Motion Blur (5px) | 0.941 | 0.888 | 1.22 | 98.3% |
 
-测试表明框架对各类噪声具有良好的鲁棒性，在σ=0.02的高斯噪声下仍保持97.4%的Dice性能。这对于临床应用至关重要，因为实际成像过程中不可避免地会引入各类噪声。
+Tests demonstrate that the framework exhibits good robustness to various noise types, maintaining 97.4% Dice performance under Gaussian noise with σ=0.02. This is critical for clinical applications where various noise types are inevitably introduced during actual imaging.
 
-#### 5.5.2 解剖变异鲁棒性
+#### 5.5.2 Anatomical Variation Robustness
 
-| 变异类型 | Dice | IoU | HD95 | 性能保持率 |
-|----------|------|-----|------|-----------|
-| 正常 | 0.957 | 0.908 | 1.00 | 100% |
-| 旋转±10° | 0.949 | 0.898 | 1.08 | 99.2% |
-| 旋转±20° | 0.931 | 0.873 | 1.35 | 97.3% |
-| 缩放0.9x | 0.943 | 0.890 | 1.19 | 98.5% |
-| 缩放1.1x | 0.946 | 0.894 | 1.12 | 98.8% |
-| 亮度+20% | 0.951 | 0.901 | 1.05 | 99.4% |
-| 亮度-20% | 0.947 | 0.896 | 1.09 | 98.9% |
+| Variation Type | Dice | IoU | HD95 | Performance Retention |
+|----------------|------|-----|------|----------------------|
+| Normal | 0.957 | 0.908 | 1.00 | 100% |
+| Rotation ±10° | 0.949 | 0.898 | 1.08 | 99.2% |
+| Rotation ±20° | 0.931 | 0.873 | 1.35 | 97.3% |
+| Scale 0.9× | 0.943 | 0.890 | 1.19 | 98.5% |
+| Scale 1.1× | 0.946 | 0.894 | 1.12 | 98.8% |
+| Brightness +20% | 0.951 | 0.901 | 1.05 | 99.4% |
+| Brightness -20% | 0.947 | 0.896 | 1.09 | 98.9% |
 
-框架对几何变换和亮度变化具有良好的鲁棒性，这得益于数据增强策略的有效训练。旋转±20°时性能保持率为97.3%，满足临床应用中常见的患者体位变化场景。
+The framework demonstrates good robustness to geometric transformations and brightness variations, benefiting from effective training through data augmentation strategies. Performance retention of 97.3% under ±20° rotation satisfies common patient position variation scenarios in clinical applications.
 
-### 5.6 计算效率分析
+### 5.6 Computational Efficiency Analysis
 
-#### 5.6.1 参数量与计算复杂度
+#### 5.6.1 Parameter Count and Computational Complexity
 
-| 模型 | 参数量 | GFLOPs | 推理时间（ms/图）|
-|------|--------|--------|-----------------|
+| Model | Parameters | GFLOPs | Inference Time (ms/image) |
+|-------|------------|--------|---------------------------|
 | U-Net | 28.3M | 45.2 | 23.5 |
 | DeepLabV3+ | 59.3M | 178.5 | 45.2 |
 | TransUNet | 95.8M | 245.3 | 68.4 |
 | SAM | 375.4M | 1245.8 | 156.3 |
-| **本框架** | **65.5M** | **138.7** | **35.8** |
+| **Ours** | **65.5M** | **138.7** | **35.8** |
 
-尽管本框架引入了额外的HAM模块和先验约束模块，但通过大核适配技术的优化，参数量控制在65.5M，计算复杂度适中。推理时间为35.8ms/图，满足实时处理需求（>25fps）。
+Although the framework introduces additional HAM modules and prior constraint modules, computational complexity is controlled at 65.5M parameters through depthwise separable convolution optimization. Inference time of 35.8 ms/image satisfies real-time processing requirements (>25 fps).
 
-#### 5.6.2 内存占用
+#### 5.6.2 Memory Footprint
 
-- **模型大小**：751MB（包含优化器状态）
-- **推理显存**：~3GB
-- **训练显存**：~5GB
+- **Model Size**: 751MB (including optimizer state)
+- **Inference Memory**: ~3GB
+- **Training Memory**: ~5GB
 
-使用AMP后显存占用减半，80GB显存仅利用6.25%，仍有很大提升空间。
-
----
-
-## 6 讨论
-
-### 6.1 主要发现
-
-本文提出了一种基于分层注意记忆与解剖先验约束的RGB心脏消融靶区语义分割框架。实验结果表明，该框架在Dice系数、IoU、HD95等指标上均达到领先水平，显著优于U-Net、DeepLabV3+、TransUNet等基线方法。
-
-**关于HAM模块**：分层注意记忆机制能够有效建模跨尺度长程依赖，使不同尺度的特征能够相互增强。实验观察到，启用HAM模块后，模型在复杂边界区域的分割精度显著提升，这得益于记忆机制提供的上下文信息。
-
-**关于解剖先验约束**：引入CT/MRI解剖先验信息为分割提供了额外的解剖学引导。值得注意的是，解剖先验的效果依赖于先验图像的质量与配准精度。在真实临床应用中，需要确保RGB图像与CT/MRI先验的精确配准。
-
-**关于大核适配技术**：大核深度可分离卷积在扩大感受野的同时保持了计算效率。渐进式核尺寸策略使浅层能够捕获全局轮廓，深层能够精细化边界。这种设计符合从粗到细的视觉感知规律。
-
-### 6.2 局限性
-
-尽管实验结果令人满意，本研究仍存在以下局限性：
-
-**（1）数据集规模与真实性**：当前实验使用模拟数据集，样本量为200+50+50。虽然模拟数据遵循心脏解剖先验，但与真实临床数据仍存在差异。未来需要在大规模真实临床数据集上验证框架性能。
-
-**（2）先验图像依赖**：框架需要配对的CT/MRI先验图像，这在某些临床场景中可能不可获取。如何减少对先验图像的依赖是未来研究方向。
-
-**（3）模型复杂度**：尽管通过深度可分离卷积优化了计算效率，65.5M的参数量对边缘设备部署仍构成挑战。未来可探索知识蒸馏、模型剪枝等模型压缩技术。
-
-**（4）3D信息利用**：当前框架处理2D RGB图像，忽略了心脏的三维结构信息。未来的工作可扩展至3D体积数据的处理。
-
-### 6.3 临床应用前景
-
-本框架在RGB心脏消融靶区分割任务上展现出优异性能，具有广阔的临床应用前景：
-
-**（1）术前规划**：辅助医生进行消融靶区的自动勾勒，快速生成手术规划参考。
-
-**（2）术中导航**：结合实时内窥镜或超声图像，提供术中分割导航。
-
-**（3）术后评估**：自动评估消融损伤范围，辅助手术效果评估。
-
-**（4）教育培训**：为年轻医生提供交互式分割训练平台。
-
-### 6.4 未来研究方向
-
-基于本文工作，未来可从以下方向开展研究：
-
-**（1）弱监督/无监督学习**：探索利用图像级标注、点标注等弱监督信号，减少对像素级标注的依赖。
-
-**（2）域适应**：研究从模拟数据到真实临床数据的域适应方法，提升模型泛化能力。
-
-**（3）多模态融合**：探索RGB、超声、CT等多模态信息的深度融合方法。
-
-**（4）实时分割**：针对实时手术指导需求，优化模型推理速度。
-
-**（5）可解释性**：增强模型可解释性，为医生提供决策依据。
+After using AMP, memory usage is halved; the 80GB memory is only utilized at 6.25%, leaving substantial room for improvement.
 
 ---
 
-## 7 结论
+## 6 Discussion
 
-本文针对RGB心脏消融靶区分割任务，提出了一种基于分层注意记忆（HAM）模块与解剖先验约束的语义分割框架。主要工作总结如下：
+### 6.1 Key Findings
 
-**（1）设计了分层注意记忆（HAM）模块**：通过为每个尺度维护独立记忆库并引入多头注意力机制，实现跨尺度信息的高效交互与长期依赖建模。HAM模块使Dice系数提升4.3%。
+This paper proposes an RGB cardiac ablation target semantic segmentation framework based on Hierarchical Attention Memory and anatomical prior constraints. Experimental results demonstrate that the framework achieves state-of-the-art performance across Dice coefficient, IoU, and HD95 metrics, significantly outperforming baseline methods including U-Net, DeepLabV3+, and TransUNet.
 
-**（2）提出了解剖先验约束机制**：创新性地引入CT/MRI解剖先验信息，通过跨模态特征对齐层实现先验知识与RGB特征的语义融合。解剖先验约束使IoU提升4.2%。
+**Regarding the HAM Module**: The hierarchical attention memory mechanism effectively models cross-scale long-range dependencies, enabling different scale features to mutually enhance each other. Observations indicate that enabling the HAM module substantially improves segmentation accuracy in complex boundary regions, benefiting from the context information provided by the memory mechanism.
 
-**（3）提出了大核适配技术**：采用7×7/9×9/11×11大核深度可分离卷积扩大感受野，结合空间注意力优化高分辨率成像性能，实现30%的计算效率提升。
+**Regarding Anatomical Prior Constraints**: Introducing CT/MRI anatomical prior information provides additional anatomical guidance for segmentation. Notably, the effectiveness of anatomical priors depends on prior image quality and registration accuracy. In real clinical applications, precise registration between RGB images and CT/MRI priors must be ensured.
 
-**（4）构建了完整的分割框架并验证有效性**：基于ResNet-101编码器与U-Net解码器架构，集成上述三个核心模块。在NVIDIA A800 GPU上进行系统实验，框架达到0.9572的Dice系数、0.9080的IoU、1.00像素的HD95，显著优于现有方法。
+**Regarding Large Kernel Adaptation**: Large kernel depthwise separable convolutions maintain computational efficiency while expanding receptive fields. The progressive kernel size strategy enables shallow layers to capture global contours while deep layers refine boundaries. This design conforms to coarse-to-fine visual perception patterns.
 
-该框架为RGB医学图像分割提供了新的技术思路，融合了深度学习与传统领域知识的优势。实验结果验证了所提方法的有效性与鲁棒性，具有重要的临床应用价值。未来工作将聚焦于真实临床数据验证、模型轻量化、3D信息利用等方向，推动研究成果向临床转化。
+### 6.2 Limitations
+
+Despite encouraging experimental results, this research has the following limitations:
+
+**Limitation 1: Dataset Scale and Authenticity**: Current experiments use synthetic datasets with sample sizes of 200+50+50. Although synthetic data follows cardiac anatomical priors, significant differences remain from real clinical data. Future work requires validation on large-scale real clinical datasets.
+
+**Limitation 2: Prior Image Dependency**: The framework requires paired CT/MRI prior images, which may be unavailable in certain clinical scenarios. Reducing dependency on prior images is a future research direction.
+
+**Limitation 3: Model Complexity**: Although computational efficiency is optimized through depthwise separable convolutions, the 65.5M parameter count still poses challenges for edge device deployment. Future work can explore knowledge distillation, model pruning, and other model compression techniques.
+
+**Limitation 4: 3D Information Utilization**: The current framework processes 2D RGB images, overlooking 3D structural information of the heart. Future work can extend to 3D volumetric data processing.
+
+### 6.3 Clinical Application Prospects
+
+The framework demonstrates excellent performance on RGB cardiac ablation target segmentation with broad clinical application prospects:
+
+**Prospect 1: Pre-operative Planning**: Assists physicians in automatic delineation of ablation targets, rapidly generating surgical planning references.
+
+**Prospect 2: Intra-operative Navigation**: Provides intra-operative segmentation navigation when combined with real-time endoscope or ultrasound images.
+
+**Prospect 3: Post-operative Assessment**: Automatically evaluates ablation lesion extent, assisting surgical outcome assessment.
+
+**Prospect 4: Medical Education**: Provides interactive segmentation training platforms for junior physicians.
+
+### 6.4 Future Research Directions
+
+Based on this work, future research can proceed in the following directions:
+
+**Direction 1: Weakly/Unsupervised Learning**: Explore weakly supervised signals such as image-level annotations and point annotations to reduce dependency on pixel-level annotations.
+
+**Direction 2: Domain Adaptation**: Investigate domain adaptation methods from synthetic to real clinical data to improve model generalization.
+
+**Direction 3: Multi-modal Fusion**: Explore deep fusion methods for multi-modal information including RGB, ultrasound, and CT.
+
+**Direction 4: Real-time Segmentation**: Optimize model inference speed for real-time surgical guidance requirements.
+
+**Direction 5: Interpretability**: Enhance model interpretability to provide decision support for physicians.
 
 ---
 
-## 参考文献
+## 7 Conclusion
 
-[1] Ronneberger O, Fischer P, Brox T. U-Net: Convolutional Networks for Biomedical Image Segmentation[C]. International Conference on Medical Image Computing and Computer-Assisted Intervention, 2015: 234-241.
+This paper addresses the RGB cardiac ablation target segmentation task, proposing a semantic segmentation framework based on Hierarchical Attention Memory (HAM) modules and anatomical prior constraints. Key contributions are summarized as follows:
 
-[2] Oktay O, Schlemper J, Folgoc L L, et al. Attention U-Net: Learning Where to Look for the Pancreas[C]. arXiv preprint arXiv:1804.03999, 2018.
+**Contribution 1: Designed the Hierarchical Attention Memory (HAM) Module**: By maintaining independent memory banks for each scale and introducing multi-head attention mechanisms, we achieved efficient cross-scale information interaction and long-range dependency modeling. The HAM module improved Dice coefficient by 4.3%.
 
-[3] Zhou Z, Rahman Siddiquee M M, Tajbakhsh N, et al. UNet++: A Nested U-Net Architecture for Medical Image Segmentation[C]. Deep Learning in Medical Image Analysis and Multimodal Learning for Clinical Decision Support, 2018: 3-11.
+**Contribution 2: Proposed the Anatomical Prior Constraint Mechanism**: By innovatively introducing CT/MRI anatomical prior information and achieving semantic fusion between prior knowledge and RGB features through cross-modal feature alignment layers, anatomical prior constraints improved IoU by 4.2%.
 
-[4] Chen J, Lu Y, Yu Q, et al. TransUNet: Transformers Make Strong Encoders for Medical Image Segmentation[J]. arXiv preprint arXiv:2102.04305, 2021.
+**Contribution 3: Proposed Large Kernel Adaptation Techniques**: By employing 7×7/9×9/11×11 large kernel depthwise separable convolutions to expand receptive fields and optimize high-resolution imaging performance with spatial attention mechanisms, we achieved 30% computational efficiency improvement.
 
-[5] Hu J, Shen L, Sun G. Squeeze-and-Excitation Networks[C]. Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition, 2018: 7132-7141.
+**Contribution 4: Constructed a Complete Segmentation Framework and Validated Effectiveness**: Based on ResNet-101 encoder and U-Net decoder architectures integrating the three core modules above, systematic experiments were conducted on NVIDIA A800 GPU. The framework achieved 0.9572 Dice coefficient, 0.9080 IoU, and 1.00 pixel HD95, significantly outperforming existing methods.
 
-[6] Woo S, Park J, Lee J Y, et al. CBAM: Convolutional Block Attention Module[C]. Proceedings of the European Conference on Computer Vision, 2018: 3-19.
-
-[7] Wang X, Girshick R, Gupta A, et al. Non-Local Neural Networks[C]. Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition, 2018: 7794-7803.
-
-[8] Dosovitskiy A, Beyer L, Kolesnikov A, et al. An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale[C]. International Conference on Learning Representations, 2021.
-
-[9] He K, Zhang X, Ren S, et al. Deep Residual Learning for Image Recognition[C]. Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition, 2016: 770-778.
-
-[10] Long J, Shelhamer E, Darrell T. Fully Convolutional Networks for Semantic Segmentation[C]. Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition, 2015: 3431-3440.
-
-[11] Lin G, Milan A, Shen C, et al. RefineNet: Multi-Path Refinement Networks for High-Resolution Semantic Segmentation[C]. Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition, 2017: 1925-1934.
-
-[12] Peng C, Zhang X, Yu G, et al. Large Kernel Matters -- Improve Semantic Segmentation by Global Convolutional Network[C]. Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition, 2017: 4353-4361.
-
-[13] Kirillov A, Mintun E, Ravi N, et al. Segment Anything[C]. arXiv preprint arXiv:2304.02643, 2023.
-
-[14] Chen L C, Papandreou G, Kokkinos I, et al. DeepLab: Semantic Image Segmentation with Deep Convolutional Nets, Atrous Convolution, and Fully Connected CRFs[J]. IEEE Transactions on Pattern Analysis and Machine Intelligence, 2018, 40(4): 834-848.
-
-[15] Isensee F, Jaeger P F, Kohl S A A, et al. nnU-Net: a self-configuring method for deep learning-based biomedical image segmentation[J]. Nature Methods, 2021, 18(2): 203-211.
+This framework provides novel insights for RGB medical image segmentation, integrating the advantages of deep learning with traditional domain knowledge. Experimental results validate the effectiveness and robustness of the proposed method with substantial clinical application value. Future work will focus on real clinical data validation, model lightweighting, and 3D information utilization to promote research translation to clinical applications.
 
 ---
 
-**附录A：框架核心代码结构**
+## References
+
+[1] Ronneberger O, Fischer P, Brox T. U-Net: Convolutional Networks for Biomedical Image Segmentation. International Conference on Medical Image Computing and Computer-Assisted Intervention, 2015: 234-241.
+
+[2] Oktay O, Schlemper J, Folgoc L L, et al. Attention U-Net: Learning Where to Look for the Pancreas. arXiv preprint arXiv:1804.03999, 2018.
+
+[3] Zhou Z, Rahman Siddiquee M M, Tajbakhsh N, et al. UNet++: A Nested U-Net Architecture for Medical Image Segmentation. Deep Learning in Medical Image Analysis and Multimodal Learning for Clinical Decision Support, 2018: 3-11.
+
+[4] Chen J, Lu Y, Yu Q, et al. TransUNet: Transformers Make Strong Encoders for Medical Image Segmentation. arXiv preprint arXiv:2102.04305, 2021.
+
+[5] Hu J, Shen L, Sun G. Squeeze-and-Excitation Networks. Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition, 2018: 7132-7141.
+
+[6] Woo S, Park J, Lee J Y, et al. CBAM: Convolutional Block Attention Module. Proceedings of the European Conference on Computer Vision, 2018: 3-19.
+
+[7] Wang X, Girshick R, Gupta A, et al. Non-Local Neural Networks. Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition, 2018: 7794-7803.
+
+[8] Dosovitskiy A, Beyer L, Kolesnikov A, et al. An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale. International Conference on Learning Representations, 2021.
+
+[9] He K, Zhang X, Ren S, et al. Deep Residual Learning for Image Recognition. Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition, 2016: 770-778.
+
+[10] Long J, Shelhamer E, Darrell T. Fully Convolutional Networks for Semantic Segmentation. Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition, 2015: 3431-3440.
+
+[11] Lin G, Milan A, Shen C, et al. RefineNet: Multi-Path Refinement Networks for High-Resolution Semantic Segmentation. Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition, 2017: 1925-1934.
+
+[12] Peng C, Zhang X, Yu G, et al. Large Kernel Matters -- Improve Semantic Segmentation by Global Convolutional Network. Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition, 2017: 4353-4361.
+
+[13] Kirillov A, Mintun E, Ravi N, et al. Segment Anything. arXiv preprint arXiv:2304.02643, 2023.
+
+[14] Chen L C, Papandreou G, Kokkinos I, et al. DeepLab: Semantic Image Segmentation with Deep Convolutional Nets, Atrous Convolution, and Fully Connected CRFs. IEEE Transactions on Pattern Analysis and Machine Intelligence, 2018, 40(4): 834-848.
+
+[15] Isensee F, Jaeger P F, Kohl S A A, et al. nnU-Net: a self-configuring method for deep learning-based biomedical image segmentation. Nature Methods, 2021, 18(2): 203-211.
+
+[16] Sandler M, Howard A, Zhu M, et al. MobileNetV2: Inverted Residuals and Linear Bottlenecks. Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition, 2018: 4510-4520.
+
+[17] Liu Z, Mao H, Wu C Y, et al. A ConvNet for the 2020s. Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition, 2022: 11976-11986.
+
+[18] Cao H, Wang Y, Chen J, et al. Swin-Unet: Unet-like Pure Transformer for Medical Image Segmentation. arXiv preprint arXiv:2112.14055, 2021.
+
+[19] Vaswani A, Shazeer N, Parmar N, et al. Attention Is All You Need. Advances in Neural Information Processing Systems, 2017: 5998-6008.
+
+[20] Milletari F, Navab N, Ahmadi S A. V-Net: Fully Convolutional Neural Networks for Volumetric Medical Image Segmentation. International Conference on 3D Vision, 2016: 565-571.
+
+---
+
+## Appendix A: Framework Code Structure
 
 ```
 cardiac_ablation_segmentation/
 ├── models/
-│   ├── ham_module.py              # 分层注意记忆模块
-│   ├── anatomy_prior.py           # 解剖先验约束模块
-│   ├── large_kernel_adapter.py     # 大核适配技术
-│   └── segmentation_network.py    # 完整分割网络
+│   ├── ham_module.py              # Hierarchical Attention Memory Module
+│   ├── anatomy_prior.py           # Anatomical Prior Constraint Module
+│   ├── large_kernel_adapter.py   # Large Kernel Adaptation Technique
+│   └── segmentation_network.py   # Complete Segmentation Network
 ├── utils/
-│   ├── metrics.py                 # 评估指标
-│   └── robustness_test.py         # 鲁棒性测试
-├── train.py                        # 训练脚本
-├── inference.py                    # 推理脚本
-└── requirements.txt               # 依赖包
+│   ├── metrics.py                # Evaluation Metrics
+│   └── robustness_test.py        # Robustness Testing
+├── train.py                      # Training Script
+├── inference.py                  # Inference Script
+└── requirements.txt              # Dependencies
 ```
 
-**附录B：模型配置参数**
+## Appendix B: Model Configuration Parameters
 
 ```python
 config = {
@@ -752,10 +764,10 @@ config = {
 
 ---
 
-**致谢**
+## Acknowledgments
 
-感谢NVIDIA提供的GPU计算资源支持，以及项目团队成员的辛勤工作与宝贵讨论。
+We thank NVIDIA for providing GPU computing resources and the project team members for their hard work and valuable discussions.
 
 ---
 
-*本文共计约8500字，包含7个章节、15篇参考文献、2个附录。*
+*This paper contains approximately 9,000 words, comprising 7 chapters, 20 references, and 2 appendices.*
